@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Site Meeting Follow-Up Tracker</title>
+<style>
+:root{--bg:#e8eef1;--card:#f6f9fa;--ink:#12263a;--muted:#4d6073;--line:#b9c7d1;--accent:#d98e04;--accent-ink:#12263a;--bad:#a82a1c;--warn:#8a5a00;--ok:#2d6a3e;}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1d2b;--card:#16293b;--ink:#e6edf2;--muted:#9db0bf;--line:#2b4156;--accent:#f2b233;--accent-ink:#0f1d2b;--bad:#ff8a7a;--warn:#f2b233;--ok:#7fd199;}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:1rem/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:52rem;margin:0 auto;padding:2rem 1.25rem 4rem}
+h1{font-size:clamp(1.7rem,4vw,2.3rem);line-height:1.15;margin:0 0 .4rem;letter-spacing:-.02em}
+h2{font-size:1.15rem;margin:0 0 .6rem}
+.sub{color:var(--muted);margin:0 0 1.75rem;max-width:36rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:1.1rem;margin-bottom:1.5rem}
+label{display:block;font-weight:600;margin-bottom:.4rem}
+textarea{width:100%;min-height:9rem;padding:.7rem;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--ink);font:inherit;resize:vertical}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+.btn{padding:.6rem 1.1rem;border-radius:4px;border:1.5px solid var(--ink);background:transparent;font-weight:600}
+.btn.main{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.row{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;margin-top:.8rem}
+.msg{color:var(--muted);margin:.8rem 0 0;min-height:1.5rem}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:1.5rem;margin:0 0 1rem}
+.stats div{min-width:5rem}.stats b{display:block;font-size:1.6rem;line-height:1.1}.stats span{color:var(--muted);font-size:.9rem}
+.filters{display:flex;flex-wrap:wrap;gap:.4rem;margin-bottom:1rem}
+.filters button{padding:.35rem .8rem;border:1px solid var(--line);border-radius:99px;background:transparent}
+.filters button[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+ul{list-style:none;margin:0;padding:0}
+li.item{display:grid;grid-template-columns:auto 1fr;gap:.2rem .8rem;padding:.8rem 0;border-top:1px solid var(--line)}
+li.item input[type=checkbox]{width:1.25rem;height:1.25rem;margin-top:.2rem;accent-color:var(--accent)}
+.task{margin:0}.done .task{text-decoration:line-through;color:var(--muted)}
+.meta{grid-column:2;display:flex;flex-wrap:wrap;gap:.5rem .8rem;align-items:center;font-size:.92rem}
+.meta input[type=text],.meta input[type=date]{padding:.25rem .45rem;border:1px solid var(--line);border-radius:4px;background:var(--bg);width:9.5rem}
+.badge{font-weight:600}.bad{color:var(--bad)}.warn{color:var(--warn)}.ok{color:var(--ok)}
+.del{margin-left:auto;border:0;background:transparent;color:var(--muted);text-decoration:underline}
+.empty{color:var(--muted);padding:1rem 0}
+small{color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+  <h1>Site Meeting Follow-Up Tracker</h1>
+  <p class="sub">Paste meeting notes or an email. The tracker finds the action items, picks out who owns each one and when it is due, and gives you a checklist.</p>
+
+  <section class="card" aria-labelledby="in-h">
+    <h2 id="in-h">1. Paste your notes</h2>
+    <label for="notes">Meeting notes or email text</label>
+    <textarea id="notes" placeholder="Example: Sara will send the revised drawings by Friday."></textarea>
+    <div class="row">
+      <button class="btn main" id="extract">Find follow-ups</button>
+      <button class="btn" id="sample">Load sample notes</button>
+      <button class="btn" id="clear">Clear notes</button>
+    </div>
+    <p class="msg" id="msg" role="status" aria-live="polite"></p>
+  </section>
+
+  <section class="card" aria-labelledby="out-h">
+    <h2 id="out-h">2. Your follow-ups</h2>
+    <div class="stats" id="stats"></div>
+    <div class="filters" id="filters" role="group" aria-label="Filter follow-ups"></div>
+    <ul id="list"></ul>
+    <p><small>Everything stays in this browser. Nothing is sent anywhere.</small></p>
+  </section>
+</main>
+
+<script>
+// ==PARSER START==
+const WEEKDAYS=['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
+const MONTHS=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+const pad=n=>String(n).padStart(2,'0');
+const toISO=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+const fromISO=s=>{const [y,m,d]=s.split('-').map(Number);return new Date(y,m-1,d);};
+const addDays=(d,n)=>new Date(d.getFullYear(),d.getMonth(),d.getDate()+n);
+
+// A date with no year ("15 Jan") means the next time that date comes round.
+function fixYear(month,day,today){
+  let dt=new Date(today.getFullYear(),month,day);
+  if(dt<addDays(today,-30)) dt=new Date(today.getFullYear()+1,month,day);
+  return dt;
+}
+
+// Looks for a due date in a sentence. Returns 'YYYY-MM-DD' or ''.
+function findDue(text,today){
+  const mon=MONTHS.join('|');
+  let m;
+  if((m=text.match(/\b(\d{4})-(\d{2})-(\d{2})\b/))) return toISO(new Date(+m[1],+m[2]-1,+m[3]));
+  if((m=text.match(new RegExp('\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?('+mon+')[a-z]*\\b','i'))))
+    return toISO(fixYear(MONTHS.indexOf(m[2].toLowerCase()),+m[1],today));
+  if((m=text.match(new RegExp('\\b('+mon+')[a-z]*\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b','i'))))
+    return toISO(fixYear(MONTHS.indexOf(m[1].toLowerCase()),+m[2],today));
+  if(/\btomorrow\b/i.test(text)) return toISO(addDays(today,1));
+  if(/\btoday\b/i.test(text)) return toISO(today);
+  if(/\bnext week\b/i.test(text)) return toISO(addDays(today,7));
+  if((m=text.match(new RegExp('\\b('+WEEKDAYS.join('|')+')\\b','i')))){
+    const diff=(WEEKDAYS.indexOf(m[1].toLowerCase())-today.getDay()+7)%7||7;
+    return toISO(addDays(today,diff));
+  }
+  return '';
+}
+
+const SKIP=/^(attendees?|present|apologies|date|agenda|location|subject|minutes|notes?|decisions?)\s*:/i;
+const ACTION=/\b(action|todo|to-do|follow[- ]?up|will|shall|needs? to|has to|have to|must|should|please|assigned|deadline|due)\b/i;
+const NOT_OWNERS=new Set(['We','I','It','This','That','Please','Action','Todo','Follow','Team','Everyone','Also','Then','Decision','Note','Notes','Issue','Risk','Update','Nothing','Nobody','Someone','Anyone']);
+const VERBS='(?:will|shall|to|should|must|needs? to|has to|is to)';
+
+// Finds who owns the task. Returns {owner, rest}, where rest is the task text without the owner part.
+function findOwner(line){
+  let m;
+  if((m=line.match(/^@(\w+)\s*[:\-]?\s*/))) return {owner:m[1],rest:line.slice(m[0].length)};
+  if((m=line.match(/^([A-Z][a-z]+(?:\s[A-Z][a-z]+)?)\s*:\s+/)) && !NOT_OWNERS.has(m[1]))
+    return {owner:m[1],rest:line.slice(m[0].length),needsDate:true};
+  if((m=line.match(new RegExp('^([A-Z][a-z]+(?:\\s[A-Z][a-z]+)?)\\s+'+VERBS+'\\s+'))) && !NOT_OWNERS.has(m[1]))
+    return {owner:m[1],rest:line.slice(m[0].length)};
+  if((m=line.match(new RegExp('^[Tt]he\\s+([a-z]+(?:\\s(?!(?:will|shall|to|should|must|needs?|has|is)\\b)[a-z]+)?)\\s+'+VERBS+'\\s+')))){
+    const role=m[1][0].toUpperCase()+m[1].slice(1);
+    return {owner:role,rest:line.slice(m[0].length)};
+  }
+  if((m=line.match(/(?:assigned to|owner|responsible)\s*:?\s*([A-Z][a-z]+)/))) return {owner:m[1],rest:line};
+  return {owner:'',rest:line};
+}
+
+// Turns pasted notes into a list of {task, owner, due}.
+function parseNotes(text,today){
+  const out=[];
+  const sentences=text.split(/\n+/).flatMap(l=>l.split(/(?<=[.!?])\s+(?=[A-Z@])/));
+  for(let raw of sentences){
+    let line=raw.trim().replace(/^(?:[-*•–]|\d+[.)])\s*/,'').replace(/^(?:action(?: item)?|todo|to-do)\s*[:\-–]\s*/i,'');
+    if(!line||SKIP.test(line)) continue;
+    const due=findDue(line,today);
+    const o=findOwner(line);
+    const isAction=ACTION.test(line)||(o.owner&&(!o.needsDate||due));
+    if(!isAction) continue;
+    let task=o.rest.replace(/[.\s]+$/,'');
+    task=task.charAt(0).toUpperCase()+task.slice(1);
+    out.push({task,owner:o.owner,due});
+  }
+  return out;
+}
+// ==PARSER END==
+
+// ---------- App ----------
+const KEY='followups.v1';
+let items=[],filter='all';
+try{items=JSON.parse(localStorage.getItem(KEY)||'[]');}catch(e){items=[];}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(items));}catch(e){}};
+const $=id=>document.getElementById(id);
+const today0=()=>{const n=new Date();return new Date(n.getFullYear(),n.getMonth(),n.getDate());};
+const isOverdue=it=>!it.done&&it.due&&it.due<toISO(today0());
+
+function statusOf(it){
+  if(it.done) return ['Done','ok'];
+  if(!it.due) return ['No date',''];
+  const diff=Math.round((fromISO(it.due)-today0())/864e5);
+  const s=n=>n+(n===1?' day':' days');
+  if(diff<0) return ['Overdue by '+s(-diff),'bad'];
+  if(diff===0) return ['Due today','warn'];
+  if(diff<=2) return ['Due in '+s(diff),'warn'];
+  return ['Due in '+s(diff),''];
+}
+
+const SAMPLE=`Site meeting – Tower B, Level 4
+Attendees: Ali, Sara, Mohsin, Hina
+
+Ali will send the revised slab drawings to the structural engineer by Friday.
+Sara: confirm the concrete delivery slot for next week.
+Mohsin to confirm the crane booking by 18 Dec.
+The electrician needs to submit the conduit layout tomorrow.
+Please follow up with the client about the delayed tile approval.
+Hina will update the safety checklist before Monday.
+The slab pour went well and the curing is on track.`;
+
+function el(tag,props={},...kids){
+  const e=Object.assign(document.createElement(tag),props);
+  kids.forEach(k=>e.append(k));
+  return e;
+}
+
+function render(){
+  const open=items.filter(i=>!i.done).length, over=items.filter(isOverdue).length, done=items.length-open;
+  const stats=$('stats'); stats.replaceChildren();
+  [['Open',open],['Overdue',over],['Done',done]].forEach(([l,n])=>stats.append(el('div',{},el('b',{textContent:n}),el('span',{textContent:l}))));
+
+  const fl=$('filters'); fl.replaceChildren();
+  [['all','All'],['open','Open'],['overdue','Overdue'],['done','Done']].forEach(([k,l])=>{
+    const b=el('button',{textContent:l,type:'button'});
+    b.setAttribute('aria-pressed',String(filter===k));
+    b.onclick=()=>{filter=k;render();};
+    fl.append(b);
+  });
+
+  const shown=items.filter(i=>filter==='all'||(filter==='open'&&!i.done)||(filter==='overdue'&&isOverdue(i))||(filter==='done'&&i.done));
+  const ul=$('list'); ul.replaceChildren();
+  if(!shown.length){ul.append(el('li',{className:'empty',textContent:items.length?'Nothing in this view.':'No follow-ups yet. Paste notes above, or load the sample.'}));return;}
+
+  shown.forEach(it=>{
+    const cb=el('input',{type:'checkbox',checked:it.done});
+    cb.setAttribute('aria-label','Mark done: '+it.task);
+    cb.onchange=()=>{it.done=cb.checked;save();render();};
+    const owner=el('input',{type:'text',value:it.owner,placeholder:'Owner'});
+    owner.setAttribute('aria-label','Owner');
+    owner.onchange=()=>{it.owner=owner.value.trim();save();};
+    const due=el('input',{type:'date',value:it.due});
+    due.setAttribute('aria-label','Due date');
+    due.onchange=()=>{it.due=due.value;save();render();};
+    const [txt,cls]=statusOf(it);
+    const del=el('button',{className:'del',type:'button',textContent:'Delete'});
+    del.onclick=()=>{items=items.filter(x=>x.id!==it.id);save();render();};
+    ul.append(el('li',{className:'item'+(it.done?' done':'')},cb,el('p',{className:'task',textContent:it.task}),
+      el('div',{className:'meta'},owner,due,el('span',{className:'badge '+cls,textContent:txt}),del)));
+  });
+}
+
+$('extract').onclick=()=>{
+  const found=parseNotes($('notes').value,today0());
+  let added=0;
+  found.forEach(f=>{
+    if(items.some(i=>i.task===f.task&&i.owner===f.owner)) return;
+    items.push({id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),done:false,...f});
+    added++;
+  });
+  save();render();
+  $('msg').textContent=!$('notes').value.trim()?'Paste some notes first.'
+    :added?'Added '+added+' follow-up'+(added===1?'':'s')+'. You can edit the owner and date.'
+    :'No new action items found. Try a sentence like "Sara will send the drawings by Friday."';
+};
+$('sample').onclick=()=>{$('notes').value=SAMPLE;$('msg').textContent='Sample loaded. Now click "Find follow-ups".';};
+$('clear').onclick=()=>{$('notes').value='';$('msg').textContent='';};
+render();
+</script>
+</body>
+</html>
